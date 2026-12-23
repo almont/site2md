@@ -32,3 +32,16 @@ def test_link_to_same_page_becomes_bare_anchor() -> None:
     md = r"Fact<sup>[\[1\]](https://ex.com/wiki/Star_Wars#cite_note-1)</sup>"
     out = rewrite_links(md, "ex.com/wiki/Star_Wars.md", paths.get)
     assert out == r"Fact<sup>[\[1\]](#cite_note-1)</sup>"
+
+
+def test_mediawiki_red_links_become_plain_text() -> None:
+    md = "See [Chris K](https://ex.com/wiki/Chris_K?action=edit&redlink=1) here."
+    assert rewrite_links(md, "ex.com/index.md", PATHS.get) == "See Chris K here."
+
+
+def test_angle_bracket_targets_with_unbalanced_parentheses_are_handled() -> None:
+    md = "*[Vulture](<https://ex.com/wiki/Vulture_(website?action=edit&redlink=1>)*"
+    assert rewrite_links(md, "ex.com/index.md", PATHS.get) == "*Vulture*"
+    paths = {"https://ex.com/wiki/A_(b": "ex.com/wiki/A_(b.md"}
+    out = rewrite_links("[a](<https://ex.com/wiki/A_(b>)", "ex.com/index.md", paths.get)
+    assert out == "[a](wiki/A_%28b.md)"

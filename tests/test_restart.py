@@ -82,3 +82,20 @@ def test_restart_keeps_user_file_at_a_path_reserved_for_a_pending_page(tmp_path:
     crawl(tmp_path, V2, restart=True)
 
     assert reserved.read_text() == "user file"
+
+
+def test_restart_refuses_a_folder_holding_another_sites_crawl(tmp_path: Path) -> None:
+    crawl(tmp_path, V1)
+    old = tmp_path / "ex.com" / "old" / "page.md"
+
+    try:
+        run(
+            Config(start_url="https://other.com/", output=tmp_path, delay=0, restart=True),
+            make_transport(V2),
+        )
+    except ValueError as exc:
+        assert "https://ex.com/" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+    assert old.exists()  # nothing of the other crawl was deleted
