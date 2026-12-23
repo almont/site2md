@@ -1,0 +1,39 @@
+[project]
+name = "site2md"
+version = "0.1.0"
+description = "Crawl a website locally and convert every page to Markdown"
+readme = "README.md"
+authors = [
+    { name = "Andre Castro", email = "andre.swf@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "click>=8.5",
+    "httpx>=0.29,<0.30",
+    "lxml>=6",
+    "rich>=15",
+    "trafilatura>=2.4,<3",
+]
+
+[project.scripts]
+scrape = "site2md.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "ruff>=0.17",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
