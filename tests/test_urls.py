@@ -66,3 +66,19 @@ def test_trailing_slash_and_file_do_not_collide() -> None:
 )
 def test_is_non_html(url: str, expected: bool) -> None:
     assert is_non_html(url) is expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://h.com/..%2f..%2fetc", "https://h.com/a/%2e%2e/%2e%2e/x", "https://h.com/%2fabs"],
+)
+def test_url_to_path_never_escapes_host_folder(url: str) -> None:
+    parts = url_to_path(url).split("/")
+    assert parts[0] == "h.com"
+    assert ".." not in parts and "" not in parts
+
+
+def test_url_to_path_shortens_long_segments() -> None:
+    path = url_to_path("https://h.com/" + "a" * 300 + "/" + "é" * 200)
+    assert all(len(seg.encode()) <= 200 for seg in path.split("/"))
+    assert path != url_to_path("https://h.com/" + "a" * 301 + "/" + "é" * 200)
