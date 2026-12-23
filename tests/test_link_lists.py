@@ -62,3 +62,23 @@ def test_links_become_local_once_the_file_exists(tmp_path: Path) -> None:
     home = (tmp_path / "ex.com" / "index.md").read_text()
     assert "](later.md)" in home
     assert "](https://ex.com/gone)" in home  # 404: never gets a file
+
+
+def test_sections_with_the_same_title_keep_their_own_lists() -> None:
+    page = (
+        "<h2>See also</h2><ul><li><a href='/a'>A</a></li></ul><h2>Notes</h2><p>x</p>"
+        "<h2>See also</h2><ul><li><a href='/b'>B</a></li></ul>"
+    )
+    md = restore_link_lists("## See also\n\n## Notes\n\nx\n\n## See also", page, "https://ex.com/")
+    first, second = md.split("## Notes")
+    assert "/a)" in first and "/b)" not in first
+    assert "/b)" in second and "/a)" not in second
+
+
+def test_non_web_links_in_restored_lists_keep_only_their_text() -> None:
+    page = (
+        "<h2>See also</h2><ul><li><a href='javascript:x()'>Run</a> and <a href='/a'>A</a></li></ul>"
+    )
+    md = restore_link_lists("## See also", page, "https://ex.com/")
+    assert "- Run and [A](https://ex.com/a)" in md
+    assert "javascript" not in md
