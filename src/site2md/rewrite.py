@@ -6,17 +6,32 @@ from collections.abc import Callable
 from urllib.parse import parse_qs, quote, urlsplit
 
 # [text](target) or [text](target "title"), not images. Link text may hold escaped
-# characters such as \[ and \]; bare targets may hold balanced parentheses, and targets
-# inside <...> anything but angle brackets and newlines.
+# characters such as \[ and \], and one level of brackets, as in [![alt](img)](target).
+# Bare targets may hold balanced parentheses; targets inside <...> anything but angle
+# brackets and newlines.
 _LINK = re.compile(
-    r"(?<!!)(\[(?:\\.|[^\]\\])*\]\()(<?)((?<=<)[^<>\n]+|(?:[^()\s<>]|\([^()\s<>]*\))+)(>?)"
-    r'((?:\s+"[^"]*")?\))'
+    r"(?<!!)(\[(?:\\.|[^\[\]\\]|\[(?:\\.|[^\]\\])*\])*\]\()"  # [text](
+    r"(<?)((?<=<)[^<>\n]+|(?:[^()\s<>]|\([^()\s<>]*\))+)(>?)"  # target
+    r'((?:\s+"[^"]*")?\))'  # optional title, )
 )
+
+
+# Fenced code blocks and inline code spans: links inside them are left alone.
+_CODE = re.compile(r"(^(```|~~~).*?^\2[^\n]*$|`[^`\n]+`)", re.MULTILINE | re.DOTALL)
+
+
+def _prose(markdown: str) -> list[str]:
+    """The parts of a Markdown text outside code."""
+    return _CODE.sub("\0", markdown).split("\0")
 
 
 def link_targets(markdown: str) -> list[str]:
     """Targets of the (non-image) links in a Markdown text, without fragments."""
-    return [match.group(3).partition("#")[0] for match in _LINK.finditer(markdown)]
+    return [
+        match.group(3).partition("#")[0]
+        for part in _prose(markdown)
+        for match in _LINK.finditer(part)
+    ]
 
 
 def rewrite_links(
@@ -44,4 +59,11 @@ def rewrite_links(
             relative += "#" + fragment
         return f"{match.group(1)}{relative}{match.group(5)}"
 
-    return _LINK.sub(replace, markdown)
+    pieces = []
+    position = 0
+    for code in _CODE.finditer(markdown):
+        pieces.append(_LINK.sub(replace, markdown[position : code.start()]))
+        pieces.append(code.group(0))
+        position = code.end()
+    pieces.append(_LINK.sub(replace, markdown[position:]))
+    return "".join(pieces)

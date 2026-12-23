@@ -17,6 +17,8 @@ RETRY_STATUSES = {429, 500, 502, 503, 504}
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 MAX_RETRY_AFTER = 60.0
 MAX_REDIRECTS = 10
+MIN_BACKOFF = 1.0  # seconds before the first retry, even with --delay 0
+MAX_BYTES = 10 * 1024 * 1024  # larger responses are not pages worth converting
 
 # follow(location, current_url) -> (next_url, stop_reason). A stop reason ends the fetch
 # before the next URL is requested.
@@ -65,6 +67,30 @@ def _retry_after(response: httpx.Response) -> float | None:
     return min(max(seconds, 0.0), MAX_RETRY_AFTER)
 
 
+async def _get_capped(
+    client: httpx.AsyncClient, url: str, follow_redirects: bool
+) -> httpx.Response | None:
+    """GET that stops reading after MAX_BYTES; None when the body is larger."""
+    async with client.stream("GET", url, follow_redirects=follow_redirects) as response:
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_BYTES:
+                return None
+        # The body is already decoded, so the encoding and length headers no longer apply.
+        headers = [
+            (key, value)
+            for key, value in response.headers.multi_items()
+            if key.lower() not in ("content-encoding", "content-length")
+        ]
+        return httpx.Response(
+            response.status_code,
+            headers=headers,
+            content=bytes(body),
+            request=response.request,
+        )
+
+
 async def get_with_retries(
     client: httpx.AsyncClient,
     url: str,
@@ -72,7 +98,8 @@ async def get_with_retries(
     attempts: int = 3,
     follow_redirects: bool = False,
 ) -> tuple[httpx.Response | None, str]:
-    """GET with retries for network errors, 429 and 5xx. Returns (response, last_reason)."""
+    """GET with retries for network errors, 429 and 5xx. Returns (response, last_reason);
+    a body over MAX_BYTES gives (None, "too-large") without retrying."""
     reason = ""
     wait = 0.0
     for attempt in range(attempts):
@@ -81,15 +108,18 @@ async def get_with_retries(
             await asyncio.sleep(wait)
         await throttle.wait()
         try:
-            response = await client.get(url, follow_redirects=follow_redirects)
+            response = await _get_capped(client, url, follow_redirects)
         except httpx.HTTPError as exc:
             reason = type(exc).__name__
-            wait = throttle.delay * 2**attempt
+            wait = max(throttle.delay, MIN_BACKOFF) * 2**attempt
             continue
+        if response is None:
+            return None, "too-large"
         if response.status_code in RETRY_STATUSES:
             reason = f"HTTP {response.status_code}"
             retry_after = _retry_after(response)
-            wait = retry_after if retry_after is not None else throttle.delay * 2**attempt
+            backoff = max(throttle.delay, MIN_BACKOFF) * 2**attempt
+            wait = retry_after if retry_after is not None else backoff
             continue
         return response, ""
     return None, reason
