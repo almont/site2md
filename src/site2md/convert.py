@@ -47,6 +47,7 @@ def to_markdown(page_html: str, url: str) -> Document | None:
         lambda m: m.group(1) + m.group(2) if m.group(3) in ("", url) else m.group(0), body
     )
     body = restore_link_lists(body, page_html, url)
+    body = link_card_items(body, page_html, url)
     metadata = trafilatura.extract_metadata(page_html, default_url=url)
     title = (metadata.title if metadata and metadata.title else "") or url
     # The title can come from an <h1> that still holds a Sphinx "¶" permalink.
@@ -148,4 +149,47 @@ def restore_link_lists(markdown: str, page_html: str, url: str) -> str:
             inserts.append((i, items))
     for i, items in reversed(inserts):
         lines[i + 1 : i + 1] = ["", *items]
+    return "\n".join(lines)
+
+
+# --- Card lists: items whose single link wraps block content ------------------------------
+
+# A bullet whose text the extraction moved to the next, indented line.
+_SPLIT_ITEM = re.compile(r"^([-*+]) *\n[ \t]+(?=\S)", re.M)
+_BULLET = re.compile(r"^([-*+]) (?!.*\]\()(.+)$")
+
+
+def _card_links(page_html: str, base: str) -> dict[str, str]:
+    """Plain item text -> link target, for list items holding exactly one web link."""
+    try:
+        tree = lxml.html.fromstring(page_html)
+    except (ValueError, lxml.etree.ParserError):
+        return {}
+    cards: dict[str, str] = {}
+    for item in tree.iter("li"):
+        links = item.xpath(".//a[@href]")
+        if len(links) != 1 or item.xpath(_CHROME_XPATH) or item.xpath(".//ul|.//ol"):
+            continue
+        href = urljoin(base, links[0].get("href"))
+        if href.lower().startswith(("http://", "https://")):
+            cards.setdefault(_plain(item.text_content()), href)
+    return cards
+
+
+def link_card_items(markdown: str, page_html: str, url: str) -> str:
+    """Give back its link to each bullet that lost it because the link wrapped a card."""
+    markdown = _SPLIT_ITEM.sub(r"\1 ", markdown)
+    cards: dict[str, str] | None = None
+    lines = markdown.split("\n")
+    for n, line in enumerate(lines):
+        match = _BULLET.match(line)
+        if not match:
+            continue
+        if cards is None:
+            cards = _card_links(page_html, url)
+        href = cards.get(_plain(match.group(2).replace("\\[", "[").replace("\\]", "]")))
+        if href:
+            label = " ".join(match.group(2).split())
+            label = re.sub(r"(?<!\\)([\[\]])", r"\\\1", label)
+            lines[n] = f"{match.group(1)} [{label}]({href})"
     return "\n".join(lines)
