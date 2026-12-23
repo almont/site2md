@@ -16,7 +16,7 @@ from site2md import __version__
 from site2md.convert import Document, render, to_markdown
 from site2md.fetch import Throttle, fetch_page
 from site2md.links import extract_links
-from site2md.rewrite import link_targets, rewrite_links
+from site2md.rewrite import link_targets, repair_links, rewrite_links
 from site2md.robots import Robots, load_robots
 from site2md.state import (
     CONTENT,
@@ -311,6 +311,36 @@ def write_redirect_stubs(output: Path, state: State) -> None:
         write_atomic(output, path, render(doc, url))
 
 
+def repair_saved_links(output: Path, state: State, scope: Scope) -> int:
+    """Rewrite the links of every saved page against the files that exist now.
+
+    Links written while their target was still queued point to a file that may never have
+    been written (an error, or a stop by --max-pages): those go back to the web URL. Links
+    left as web URLs whose page has a file by now become local. Returns files changed.
+    """
+    rows = state.file_paths()
+    url_of = {path: url for url, path, _ in rows}
+    existing = {path for path in url_of if (output / path).is_file()}
+
+    def local_path(target: str) -> str | None:
+        url = scope.normalize(target)
+        return state.path_for(url) if url and scope.contains(url) else None
+
+    changed = 0
+    for _, path, status in rows:
+        if status != DONE or path not in existing:
+            continue
+        text = (output / path).read_text(encoding="utf-8")
+        _, sep, body = text.partition("\n---\n")  # keep the front matter as it is
+        if not sep:
+            continue
+        fixed = repair_links(body, path, existing.__contains__, url_of.get, local_path)
+        if fixed != body:
+            write_atomic(output, path, text[: len(text) - len(body)] + fixed)
+            changed += 1
+    return changed
+
+
 def write_report(output: Path, start_url: str, summary: Summary) -> Path:
     lines = [
         f"# Crawl report — {start_url}",
@@ -351,6 +381,7 @@ async def crawl(config: Config, transport: httpx.AsyncBaseTransport | None = Non
             robots = await load_robots(client, origin, USER_AGENT, Throttle(config.delay))
             summary = await Crawler(config, client, state, robots, scope).run()
         write_redirect_stubs(config.output, state)
+        repair_saved_links(config.output, state, scope)
         write_report(config.output, scope.start_url, summary)
         return summary
     finally:
