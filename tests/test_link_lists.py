@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 
-from site2md.convert import restore_link_lists, to_markdown
+from site2md.convert import link_card_items, restore_link_lists, to_markdown
 from site2md.crawler import Config, run
 from tests.site import FILLER, make_transport
 
@@ -82,3 +82,36 @@ def test_non_web_links_in_restored_lists_keep_only_their_text() -> None:
     md = restore_link_lists("## See also", page, "https://ex.com/")
     assert "- Run and [A](https://ex.com/a)" in md
     assert "javascript" not in md
+
+
+CARD_PAGE = """<html><body><main><section><h1>News</h1><ul class="demais-noticias">
+<li class="noticia"><a href="/news/2026/roraima">
+  <div class="imagem-16-9"><img src="/news/2026/roraima/image.jpg"></div>
+  <div class="caixa-texto-noticia"><!-- tema -->
+    <div class="data-noticia">23/12/2026 15:00</div>
+    <p class="chapeu">POVO YANOMAMI</p>
+    <p class="titulo-noticia">Government keeps [the] office in Roraima</p></div></a></li>
+<li class="noticia"><a href="/news/2026/a">Two</a> <a href="/news/2026/b">links</a></li>
+</ul></section>
+<nav><ul><li><a href="/menu">Menu item</a></li></ul></nav></main></body></html>"""
+
+# What the extraction gives for a long page of such cards: the link is gone and the item
+# text starts on its own indented line.
+CARD_MARKDOWN = """# News
+
+- 
+                    23/12/2026 15:00 POVO YANOMAMI Government keeps [the] office in Roraima
+- Two links
+- Menu item
+- Plain item"""
+
+
+def test_card_list_items_get_their_link_back():
+    assert link_card_items(CARD_MARKDOWN, CARD_PAGE, "https://news.example/news") == (
+        "# News\n\n"
+        "- [23/12/2026 15:00 POVO YANOMAMI Government keeps \\[the\\] office in Roraima]"
+        "(https://news.example/news/2026/roraima)\n"
+        "- Two links\n"
+        "- Menu item\n"
+        "- Plain item"
+    )
