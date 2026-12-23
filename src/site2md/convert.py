@@ -1,9 +1,12 @@
 """Main-content extraction and Markdown generation with trafilatura."""
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from urllib.parse import urljoin
 
+import lxml.html
 import trafilatura
 
 # Page-chrome elements that sit inside the main content and add only noise.
@@ -32,6 +35,7 @@ def to_markdown(page_html: str, url: str) -> Document | None:
     )
     if not body or not body.strip():
         return None
+    body = restore_link_lists(body, page_html, url)
     metadata = trafilatura.extract_metadata(page_html, default_url=url)
     title = (metadata.title if metadata and metadata.title else "") or url
     return Document(title=title.strip(), body=body.strip())
@@ -44,3 +48,85 @@ def render(doc: Document, source_url: str, fetched_at: datetime | None = None) -
     header = f"---\ntitle: {json.dumps(doc.title, ensure_ascii=False)}\n"
     header += f"source_url: {source_url}\nfetched_at: {when}\n---\n\n"
     return header + doc.body + "\n"
+
+
+# --- ADR 0004: link lists in sections the extraction left empty --------------------------
+
+_MD_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_HTML_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+_CHROME_XPATH = (
+    "ancestor::*[self::nav or self::header or self::footer or self::aside or self::table "
+    "or @role='navigation']"
+)
+
+
+def _plain(text: str) -> str:
+    """Heading text without Markdown links, emphasis and extra spaces, case folded."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    return " ".join(re.sub(r"[*_`]", "", text).split()).casefold()
+
+
+def _inline(element: lxml.html.HtmlElement, base: str) -> str:
+    """One list item as Markdown text, with links kept and nested lists left out."""
+    out = [element.text or ""]
+    for child in element:
+        if child.tag in ("ul", "ol"):
+            pass
+        elif child.tag == "a" and child.get("href"):
+            label = " ".join(child.text_content().split())
+            href = urljoin(base, child.get("href"))
+            out.append(f"[{label}]({href})" if label else "")
+        elif not isinstance(child.tag, str):  # comments, processing instructions
+            pass
+        else:
+            out.append(_inline(child, base))
+        out.append(child.tail or "")
+    return "".join(out)
+
+
+def _section_lists(page_html: str, base: str) -> dict[str, list[str]]:
+    """Heading text -> Markdown items of the linked lists in that section of the page."""
+    try:
+        tree = lxml.html.fromstring(page_html)
+    except (ValueError, lxml.etree.ParserError):
+        return {}
+    for edit in tree.xpath(PRUNE_XPATH[0]):
+        edit.drop_tree()
+    sections: dict[str, list[str]] = {}
+    heading = None
+    for element in tree.iter(*_HTML_HEADINGS, "ul", "ol"):
+        if element.tag in _HTML_HEADINGS:
+            heading = _plain(element.text_content())
+            continue
+        if (
+            heading is None
+            or element.xpath(_CHROME_XPATH)
+            or element.xpath("ancestor::ul|ancestor::ol")
+        ):
+            continue
+        items = [
+            " ".join(_inline(item, base).split())
+            for item in element.findall("li")
+            if item.xpath(".//a[@href]")
+        ]
+        sections.setdefault(heading, []).extend(f"- {item}" for item in items if item)
+    return sections
+
+
+def restore_link_lists(markdown: str, page_html: str, url: str) -> str:
+    """Fill each section left with only its heading with the link lists of that section."""
+    lines = markdown.split("\n")
+    headings = [i for i, line in enumerate(lines) if _MD_HEADING.match(line)]
+    empty = [
+        i
+        for n, i in enumerate(headings)
+        if not "".join(lines[i + 1 : headings[n + 1] if n + 1 < len(headings) else None]).strip()
+    ]
+    if not empty:
+        return markdown
+    lists = _section_lists(page_html, url)
+    for i in reversed(empty):
+        items = lists.get(_plain(_MD_HEADING.match(lines[i]).group(2)))
+        if items:
+            lines[i + 1 : i + 1] = ["", *items]
+    return "\n".join(lines)

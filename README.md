@@ -18,7 +18,7 @@ uv run scrape https://example.com -o output/
 
 Options: `--max-pages N`, `--max-depth N`, `--concurrency 4`, `--delay 0.5`, `--timeout 20`, `--restart` and `-v`. See `uv run scrape --help`.
 
-Known limitation: main-content extraction (trafilatura) drops blocks made only of links, such as tables of contents, from the Markdown. Those pages are still crawled.
+Main-content extraction (trafilatura) drops blocks made only of links; lists in sections it left empty, such as "See also", are restored from the page (ADR 0004). At the end of a crawl, links to pages without a file (errors, or not fetched yet) point to the web URL, and become local once the page is saved.
 
 ## Development
 
