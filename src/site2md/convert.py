@@ -14,6 +14,8 @@ PRUNE_XPATH = [
     "//*[contains(concat(' ', normalize-space(@class), ' '), ' mw-editsection ')]",  # MediaWiki
     # Empty line anchors in code (MkDocs, Sphinx): with them the extraction drops the block.
     "//pre//a[not(normalize-space())]",
+    # Sphinx "¶" permalinks after headings and API definitions.
+    "//a[contains(concat(' ', normalize-space(@class), ' '), ' headerlink ')]",
 ]
 
 
@@ -47,7 +49,8 @@ def to_markdown(page_html: str, url: str) -> Document | None:
     body = restore_link_lists(body, page_html, url)
     metadata = trafilatura.extract_metadata(page_html, default_url=url)
     title = (metadata.title if metadata and metadata.title else "") or url
-    return Document(title=title.strip(), body=body.strip())
+    # The title can come from an <h1> that still holds a Sphinx "¶" permalink.
+    return Document(title=title.strip().removesuffix("¶").strip(), body=body.strip())
 
 
 def render(doc: Document, source_url: str, fetched_at: datetime | None = None) -> str:
