@@ -52,3 +52,22 @@ def test_pages_with_almost_no_text_are_flagged(tmp_path: Path) -> None:
     assert summary.thin == ["https://ex.com/js"]
     assert any("JavaScript" in notice for notice in summary.notices)
     assert "https://ex.com/js" in (tmp_path / "_report.md").read_text()
+
+
+SPHINX_PAGE = """<html><head><title>x</title></head><body><main>
+<h1>Vulnerability Disclosure<a class="headerlink" href="#vulnerability-disclosure"
+ title="Link to this heading">¶</a></h1>
+<p>Requests is an elegant and simple HTTP library for Python, built for human beings.
+It lets you send HTTP requests very easily without manual work on query strings.</p>
+<dl class="py function"><dt id="requests.request"><code>requests.request(method, url)</code>
+<a class="headerlink" href="#requests.request" title="Link to this definition">¶</a></dt>
+<dd><p>Constructs and sends a Request object to the server and returns the Response.</p></dd>
+</dl></main></body></html>"""
+
+
+def test_sphinx_headerlinks_are_dropped():
+    doc = to_markdown(SPHINX_PAGE, "https://docs.example/vuln/")
+    assert doc is not None
+    assert "¶" not in doc.body
+    assert "¶" not in doc.title
+    assert "requests.request" in doc.body
