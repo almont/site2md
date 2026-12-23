@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -31,11 +32,18 @@ def test_rerun_resumes_without_refetching_done_pages(tmp_path: Path) -> None:
     with pytest.raises(Interrupted):
         run(config(tmp_path), transport=make_transport({**PAGES, "/b": interrupting}))
     assert (tmp_path / "ex.com" / "index.md").exists()
+    with sqlite3.connect(tmp_path / ".crawl-state.db") as db:
+        status = dict(db.execute("SELECT url, status FROM pages"))
+    db.close()
+    assert status["https://ex.com/"] == "done"
+    assert status["https://ex.com/a"] == "done"
+    assert status["https://ex.com/b"] == "in_progress"
 
     requested: list[str] = []
     summary = run(config(tmp_path), transport=make_transport(PAGES, requested))
 
     assert "/" not in requested
+    assert "/a" not in requested
     assert "/b" in requested
     assert (tmp_path / "ex.com" / "b.md").exists()
     assert summary.pending == 0

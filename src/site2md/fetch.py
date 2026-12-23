@@ -1,4 +1,4 @@
-"""Polite page fetching: global request spacing, retries and HTML-only filtering."""
+"""Polite page fetching: global request spacing, retries, checked redirects, HTML only."""
 
 import asyncio
 import logging
@@ -6,13 +6,21 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 
 log = logging.getLogger(__name__)
 HTML_TYPES = ("text/html", "application/xhtml+xml")
 RETRY_STATUSES = {429, 500, 502, 503, 504}
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 MAX_RETRY_AFTER = 60.0
+MAX_REDIRECTS = 10
+
+# follow(location, current_url) -> (next_url, stop_reason). A stop reason ends the fetch
+# before the next URL is requested.
+FollowCheck = Callable[[str, str], tuple[str | None, str | None]]
 
 
 @dataclass
@@ -40,20 +48,31 @@ class Throttle:
 
 
 def _retry_after(response: httpx.Response) -> float | None:
+    """Seconds to wait from a Retry-After header (delta-seconds or HTTP date), capped."""
+    value = response.headers.get("retry-after")
+    if value is None:
+        return None
     try:
-        seconds = float(response.headers["retry-after"])
-    except (KeyError, ValueError):
-        return None  # missing, or an HTTP date: fall back to exponential backoff
-    return min(max(seconds, 0.0), MAX_RETRY_AFTER) if math.isfinite(seconds) else None
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        seconds = (when - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER)
 
 
-async def fetch_page(
+async def get_with_retries(
     client: httpx.AsyncClient,
     url: str,
     throttle: Throttle,
-    in_scope: Callable[[str], bool],
     attempts: int = 3,
-) -> Fetched:
+    follow_redirects: bool = False,
+) -> tuple[httpx.Response | None, str]:
+    """GET with retries for network errors, 429 and 5xx. Returns (response, last_reason)."""
     reason = ""
     wait = 0.0
     for attempt in range(attempts):
@@ -62,23 +81,44 @@ async def fetch_page(
             await asyncio.sleep(wait)
         await throttle.wait()
         try:
-            response = await client.get(url)
+            response = await client.get(url, follow_redirects=follow_redirects)
         except httpx.HTTPError as exc:
             reason = type(exc).__name__
             wait = throttle.delay * 2**attempt
             continue
-        final_url = str(response.url)
-        if not in_scope(final_url):
-            return Fetched(False, "redirect-external", final_url)
         if response.status_code in RETRY_STATUSES:
             reason = f"HTTP {response.status_code}"
             retry_after = _retry_after(response)
             wait = retry_after if retry_after is not None else throttle.delay * 2**attempt
             continue
+        return response, ""
+    return None, reason
+
+
+async def fetch_page(
+    client: httpx.AsyncClient,
+    url: str,
+    throttle: Throttle,
+    follow: FollowCheck,
+    attempts: int = 3,
+) -> Fetched:
+    """Fetch an HTML page, checking every redirect hop before requesting it."""
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        response, reason = await get_with_retries(client, current, throttle, attempts)
+        if response is None:
+            return Fetched(False, reason, current)
+        location = response.headers.get("location")
+        if response.status_code in REDIRECT_STATUSES and location:
+            next_url, stop = follow(location, current)
+            if stop or next_url is None:
+                return Fetched(False, stop or "bad-redirect", next_url or location)
+            current = next_url
+            continue
         if response.status_code >= 400:
-            return Fetched(False, f"HTTP {response.status_code}", final_url)
+            return Fetched(False, f"HTTP {response.status_code}", current)
         content_type = response.headers.get("content-type", "").lower()
         if not content_type.startswith(HTML_TYPES):
-            return Fetched(False, "non-html", final_url)
-        return Fetched(True, final_url=final_url, text=response.text)
-    return Fetched(False, reason)
+            return Fetched(False, "non-html", current)
+        return Fetched(True, final_url=current, text=response.text)
+    return Fetched(False, "too-many-redirects", current)

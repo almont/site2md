@@ -3,19 +3,21 @@
 import asyncio
 import logging
 import os
+import posixpath
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
 from site2md import __version__
-from site2md.convert import render, to_markdown
+from site2md.convert import Document, render, to_markdown
 from site2md.fetch import Throttle, fetch_page
 from site2md.links import extract_links
 from site2md.rewrite import rewrite_links
 from site2md.robots import Robots, load_robots
-from site2md.state import DONE, ERROR, PENDING, SKIPPED, State
+from site2md.state import DONE, ERROR, IN_PROGRESS, PENDING, SKIPPED, State
 from site2md.urls import Scope, is_non_html
 
 log = logging.getLogger(__name__)
@@ -30,6 +32,7 @@ class Summary:
     errors: int = 0
     pending: int = 0
     problems: list[tuple[str, str, str]] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -49,11 +52,17 @@ class Config:
         return self.output / ".crawl-state.db"
 
 
-def write_atomic(path: Path, text: str) -> None:
+def write_atomic(output: Path, relative: str, text: str) -> Path:
+    """Write output/relative atomically; refuses any path that resolves outside output."""
+    root = output.resolve()
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"refusing to write outside the output folder: {relative}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+    return path
 
 
 class Crawler:
@@ -72,6 +81,12 @@ class Crawler:
         self.scope = scope
         self.throttle = Throttle(max(config.delay, robots.crawl_delay))
         self.active = 0
+        self.notices: list[str] = []
+        if robots.blocked_reason:
+            self.notices.append(
+                f"robots.txt stayed unreachable ({robots.blocked_reason}); "
+                "the site was treated as disallowed (RFC 9309) and nothing was fetched"
+            )
         self._discover(scope.start_url, 0)
 
     async def run(self) -> Summary:
@@ -87,6 +102,7 @@ class Crawler:
             errors=counts[ERROR],
             pending=counts[PENDING],
             problems=self.state.problems(),
+            notices=list(self.notices),
         )
 
     def _budget_left(self) -> bool:
@@ -123,21 +139,51 @@ class Crawler:
         else:
             self.state.add(url, depth)
 
+    def _follow(self, location: str, current: str) -> tuple[str | None, str | None]:
+        """Check a redirect hop before it is requested."""
+        target = self.scope.normalize(location, current)
+        if target is None:
+            return None, "bad-redirect"
+        if not self.scope.contains(target):
+            return target, "redirect-external"
+        if not self.robots.allowed(target):
+            return target, "robots"
+        status = self.state.status_of(target)
+        if status in (DONE, IN_PROGRESS):
+            return target, "duplicate"
+        return target, None
+
     def _local_path(self, target: str) -> str | None:
         url = self.scope.normalize(target)
         return self.state.path_for(url) if url and self.scope.contains(url) else None
 
     async def _process(self, url: str, depth: int) -> None:
-        fetched = await fetch_page(self.client, url, self.throttle, self.scope.contains)
-        if not fetched.ok:
-            status = SKIPPED if fetched.reason in ("non-html", "redirect-external") else ERROR
-            self._finish(url, status, fetched.reason)
+        if not self.robots.allowed(url):  # robots.txt may have changed since discovery
+            self._finish(url, SKIPPED, "robots")
             return
-        base, hrefs = extract_links(fetched.text, fetched.final_url)
+        fetched = await fetch_page(self.client, url, self.throttle, self._follow)
+        if not fetched.ok:
+            self._fetch_failed(url, depth, fetched.reason, fetched.final_url)
+            return
+        # A same-host redirect: store the page under its final URL and alias the original.
+        final = fetched.final_url
+        if final != url:
+            self.state.add(final, depth)
+            self.state.make_alias(url, final, depth)
+            url = final
+        base, hrefs = extract_links(fetched.text, final)
+        links = []
         for href in hrefs:
             link = self.scope.normalize(href, base)
-            if link and self.scope.contains(link) and not is_non_html(link):
-                self._discover(link, depth + 1)
+            if not link or not self.scope.contains(link) or is_non_html(link):
+                continue
+            if self.config.max_depth is not None and depth + 1 > self.config.max_depth:
+                continue
+            if self.robots.allowed(link):
+                links.append((link, depth + 1))
+            else:
+                self.state.add(link, depth + 1, SKIPPED, "robots")
+        self.state.add_many(links)
         doc = to_markdown(fetched.text, url)
         if doc is None:
             self._finish(url, SKIPPED, "empty-content")
@@ -145,8 +191,20 @@ class Crawler:
         path = self.state.path_for(url)
         assert path is not None, url
         doc.body = rewrite_links(doc.body, path, self._local_path)
-        write_atomic(self.config.output / path, render(doc, url))
+        write_atomic(self.config.output, path, render(doc, url))
         self._finish(url, DONE)
+
+    def _fetch_failed(self, url: str, depth: int, reason: str, target: str) -> None:
+        if reason == "duplicate":
+            self.state.make_alias(url, target, depth)
+            return
+        if reason == "redirect-external" and url == self.scope.start_url:
+            self.notices.append(
+                f"the start URL redirects to another host ({target}); "
+                "run again with that URL to crawl it"
+            )
+        status = SKIPPED if reason in ("non-html", "redirect-external", "robots") else ERROR
+        self._finish(url, status, reason)
 
     def _finish(self, url: str, status: str, reason: str | None = None) -> None:
         if status == ERROR:
@@ -154,6 +212,17 @@ class Crawler:
         else:
             log.debug("%s %s %s", status, url, reason or "")
         self.state.finish(url, status, reason)
+
+
+def write_redirect_stubs(output: Path, state: State) -> None:
+    """Give redirecting URLs a small .md that links to the page they lead to."""
+    for url, path, target in state.aliases():
+        target_path = state.path_for(target)
+        if target_path is None or not (output / target_path).exists():
+            continue
+        relative = quote(posixpath.relpath(target_path, posixpath.dirname(path) or "."), safe="/")
+        doc = Document(title=f"Redirect to {target}", body=f"Moved to [{target}]({relative}).")
+        write_atomic(output, path, render(doc, url))
 
 
 def write_report(output: Path, start_url: str, summary: Summary) -> Path:
@@ -166,12 +235,18 @@ def write_report(output: Path, start_url: str, summary: Summary) -> Path:
         f"- Pending: {summary.pending}",
         "",
     ]
+    lines += [f"> **Notice:** {notice}\n" for notice in summary.notices]
     if summary.problems:
         lines += ["| Status | URL | Reason |", "|---|---|---|"]
-        lines += [f"| {status} | {url} | {reason} |" for status, url, reason in summary.problems]
-    path = output / REPORT_NAME
-    write_atomic(path, "\n".join(lines) + "\n")
-    return path
+        lines += [
+            f"| {status} | {_cell(url)} | {_cell(reason)} |"
+            for status, url, reason in summary.problems
+        ]
+    return write_atomic(output, REPORT_NAME, "\n".join(lines) + "\n")
+
+
+def _cell(text: str) -> str:
+    return " ".join(text.split()).replace("|", "\\|")
 
 
 async def crawl(config: Config, transport: httpx.AsyncBaseTransport | None = None) -> Summary:
@@ -180,12 +255,14 @@ async def crawl(config: Config, transport: httpx.AsyncBaseTransport | None = Non
     try:
         async with httpx.AsyncClient(
             transport=transport,
-            follow_redirects=True,
+            follow_redirects=False,  # redirects are followed hop by hop in fetch_page
             timeout=config.timeout,
             headers={"user-agent": USER_AGENT},
         ) as client:
-            robots = await load_robots(client, f"{scope.scheme}://{scope.host}", USER_AGENT)
+            origin = f"{scope.scheme}://{scope.host}"
+            robots = await load_robots(client, origin, USER_AGENT, Throttle(config.delay))
             summary = await Crawler(config, client, state, robots, scope).run()
+        write_redirect_stubs(config.output, state)
         write_report(config.output, scope.start_url, summary)
         return summary
     finally:

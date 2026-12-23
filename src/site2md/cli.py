@@ -20,7 +20,18 @@ def format_counts(summary: Summary) -> str:
     )
 
 
-@click.command()
+class _Command(click.Command):
+    """Usage errors exit with 1, as the CLI contract says (click's default is 2)."""
+
+    def make_context(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        try:
+            return super().make_context(*args, **kwargs)
+        except click.UsageError as exc:
+            exc.exit_code = 1
+            raise
+
+
+@click.command(cls=_Command)
 @click.argument("url")
 @click.option(
     "-o",
@@ -87,4 +98,6 @@ def main(
             console.print("[yellow]interrupted — run the same command again to resume[/]")
             sys.exit(130)
     console.print(format_counts(summary))
+    for notice in summary.notices:
+        console.print(f"[bold yellow]notice:[/] {notice}")
     console.print(f"report: {output / REPORT_NAME}")
