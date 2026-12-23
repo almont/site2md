@@ -1,6 +1,6 @@
 [project]
 name = "site2md"
-version = "0.1.0"
+version = "0.1.1"
 description = "Crawl a website locally and convert every page to Markdown"
 readme = "README.md"
 authors = [
