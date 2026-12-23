@@ -6,6 +6,11 @@ from datetime import UTC, datetime
 
 import trafilatura
 
+# Page-chrome elements that sit inside the main content and add only noise.
+PRUNE_XPATH = [
+    "//*[contains(concat(' ', normalize-space(@class), ' '), ' mw-editsection ')]",  # MediaWiki
+]
+
 
 @dataclass
 class Document:
@@ -23,6 +28,7 @@ def to_markdown(page_html: str, url: str) -> Document | None:
         include_tables=True,
         include_images=False,
         include_comments=False,
+        prune_xpath=PRUNE_XPATH,
     )
     if not body or not body.strip():
         return None

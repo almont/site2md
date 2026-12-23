@@ -3,11 +3,13 @@
 import posixpath
 import re
 from collections.abc import Callable
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
-# [text](target) or [text](target "title"), not images; targets may hold balanced parentheses.
+# [text](target) or [text](target "title"), not images. Link text may hold escaped
+# characters such as \[ and \]; targets may hold balanced parentheses.
 _LINK = re.compile(
-    r'(?<!!)(\[[^\]]*\]\()(<?)((?:[^()\s<>]|\([^()\s<>]*\))+)(>?)((?:\s+"[^"]*")?\))'
+    r"(?<!!)(\[(?:\\.|[^\]\\])*\]\()(<?)((?:[^()\s<>]|\([^()\s<>]*\))+)(>?)"
+    r'((?:\s+"[^"]*")?\))'
 )
 
 
@@ -23,12 +25,13 @@ def rewrite_links(
     current_dir = posixpath.dirname(current_path)
 
     def replace(match: re.Match[str]) -> str:
-        target = match.group(3)
+        target, _, fragment = match.group(3).partition("#")
         path = local_path(target)
         if path is None:
             return match.group(0)
+        if path == current_path and fragment:  # same page: a bare anchor
+            return f"{match.group(1)}#{fragment}{match.group(5)}"
         relative = quote(posixpath.relpath(path, current_dir or "."), safe="/")
-        fragment = urlsplit(target).fragment
         if fragment:
             relative += "#" + fragment
         return f"{match.group(1)}{relative}{match.group(5)}"
