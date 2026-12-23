@@ -11,6 +11,7 @@ from site2md.urls import url_to_path
 SCHEMA_VERSION = "3"
 CONTENT, NAVIGATION = 0, 1  # queue priority: main-content links go first
 PENDING, IN_PROGRESS, DONE, SKIPPED, ERROR = "pending", "in_progress", "done", "skipped", "error"
+THIN = "thin-content"  # reason kept on a saved page with almost no text
 ALIAS = "alias"  # a URL that redirects to a page stored under another URL
 STATUSES = (PENDING, IN_PROGRESS, DONE, SKIPPED, ERROR, ALIAS)
 
@@ -224,6 +225,16 @@ class State:
     def counts(self) -> dict[str, int]:
         found = dict(self.db.execute("SELECT status, COUNT(*) FROM pages GROUP BY status"))
         return {status: found.get(status, 0) for status in STATUSES}
+
+    def thin(self) -> list[str]:
+        """Saved pages with almost no text (probably built by JavaScript)."""
+        return [
+            row[0]
+            for row in self.db.execute(
+                "SELECT url FROM pages WHERE status = ? AND reason = ? ORDER BY url",
+                (DONE, THIN),
+            )
+        ]
 
     def problems(self) -> list[tuple[str, str, str]]:
         """(status, url, reason) for every page that ended in error or was skipped."""
