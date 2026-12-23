@@ -7,9 +7,10 @@ from pathlib import Path
 
 from site2md.urls import url_to_path
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 PENDING, IN_PROGRESS, DONE, SKIPPED, ERROR = "pending", "in_progress", "done", "skipped", "error"
-STATUSES = (PENDING, IN_PROGRESS, DONE, SKIPPED, ERROR)
+ALIAS = "alias"  # a URL that redirects to a page stored under another URL
+STATUSES = (PENDING, IN_PROGRESS, DONE, SKIPPED, ERROR, ALIAS)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS pages (
   status     TEXT NOT NULL,
   reason     TEXT,
   file_path  TEXT UNIQUE,
+  alias_of   TEXT,
   attempts   INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
@@ -50,6 +52,12 @@ class State:
                 f"{db_path.parent} holds a crawl with a different start URL ({stored}); "
                 "use another output folder or --restart"
             )
+        elif (version := self._meta("schema_version")) != SCHEMA_VERSION:
+            self.db.close()
+            raise ValueError(
+                f"{db_path} was written by another site2md version (state schema {version}, "
+                f"expected {SCHEMA_VERSION}); run again with --restart"
+            )
         with self.db:  # pages interrupted mid-flight are fetched again
             self.db.execute("UPDATE pages SET status = ? WHERE status = ?", (PENDING, IN_PROGRESS))
 
@@ -62,23 +70,46 @@ class State:
 
     def add(self, url: str, depth: int, status: str = PENDING, reason: str | None = None) -> bool:
         """Queue a URL once; returns False if it was already known."""
+        with self.db:
+            return self._insert(url, depth, status, reason)
+
+    def add_many(self, entries: list[tuple[str, int]]) -> None:
+        """Queue several (url, depth) pairs in a single transaction."""
+        with self.db:
+            for url, depth in entries:
+                self._insert(url, depth, PENDING, None)
+
+    def _insert(self, url: str, depth: int, status: str, reason: str | None) -> bool:
         if self.db.execute("SELECT 1 FROM pages WHERE url = ?", (url,)).fetchone():
             return False
         path = url_to_path(url) if status == PENDING else None
         stem, ext = posixpath.splitext(path) if path else ("", "")
         n = 1
         while True:
-            try:
-                with self.db:
-                    self.db.execute(
-                        "INSERT INTO pages (url, depth, status, reason, file_path, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (url, depth, status, reason, path, _now()),
-                    )
+            try:  # a failed statement rolls back alone; the transaction stays open
+                self.db.execute(
+                    "INSERT INTO pages (url, depth, status, reason, file_path, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (url, depth, status, reason, path, _now()),
+                )
                 return True
             except sqlite3.IntegrityError:  # file_path collision
                 n += 1
                 path = f"{stem}-{n}{ext}"
+
+    def status_of(self, url: str) -> str | None:
+        row = self.db.execute("SELECT status FROM pages WHERE url = ?", (url,)).fetchone()
+        return row[0] if row else None
+
+    def make_alias(self, url: str, target: str, depth: int) -> None:
+        """Record that `url` is the same page as `target` (it keeps its file path for a stub)."""
+        with self.db:
+            self._insert(url, depth, ALIAS, None)
+            self.db.execute(
+                "UPDATE pages SET status = ?, alias_of = ?, reason = NULL, "
+                "updated_at = ? WHERE url = ?",
+                (ALIAS, target, _now(), url),
+            )
 
     def claim(self) -> tuple[str, int] | None:
         """Take the shallowest pending URL and mark it in progress."""
@@ -104,8 +135,25 @@ class State:
             )
 
     def path_for(self, url: str) -> str | None:
-        row = self.db.execute("SELECT file_path FROM pages WHERE url = ?", (url,)).fetchone()
-        return row[0] if row else None
+        """File path of a page, following redirect aliases."""
+        for _ in range(10):
+            row = self.db.execute(
+                "SELECT file_path, alias_of FROM pages WHERE url = ?", (url,)
+            ).fetchone()
+            if row is None or row[1] is None:
+                return row[0] if row else None
+            url = row[1]
+        return None
+
+    def aliases(self) -> list[tuple[str, str, str]]:
+        """(url, file_path, target_url) for aliases that had a file path assigned."""
+        return list(
+            self.db.execute(
+                "SELECT url, file_path, alias_of FROM pages "
+                "WHERE status = ? AND file_path IS NOT NULL",
+                (ALIAS,),
+            )
+        )
 
     def counts(self) -> dict[str, int]:
         found = dict(self.db.execute("SELECT status, COUNT(*) FROM pages GROUP BY status"))

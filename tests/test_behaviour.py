@@ -158,5 +158,5 @@ def test_robots_server_error_disallows_everything(tmp_path: Path) -> None:
     requested: list[str] = []
     pages = {**SITE, "/robots.txt": lambda r: httpx.Response(503)}
     summary = crawl(tmp_path, pages, requested)
-    assert requested == ["/robots.txt"]
+    assert requested == ["/robots.txt"] * 3  # retried, then treated as disallowed
     assert summary.saved == 0
