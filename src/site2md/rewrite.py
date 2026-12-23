@@ -6,9 +6,10 @@ from collections.abc import Callable
 from urllib.parse import parse_qs, quote, urlsplit
 
 # [text](target) or [text](target "title"), not images. Link text may hold escaped
-# characters such as \[ and \]; targets may hold balanced parentheses.
+# characters such as \[ and \]; bare targets may hold balanced parentheses, and targets
+# inside <...> anything but angle brackets and newlines.
 _LINK = re.compile(
-    r"(?<!!)(\[(?:\\.|[^\]\\])*\]\()(<?)((?:[^()\s<>]|\([^()\s<>]*\))+)(>?)"
+    r"(?<!!)(\[(?:\\.|[^\]\\])*\]\()(<?)((?<=<)[^<>\n]+|(?:[^()\s<>]|\([^()\s<>]*\))+)(>?)"
     r'((?:\s+"[^"]*")?\))'
 )
 
