@@ -19,3 +19,16 @@ def test_targets_with_parentheses_are_rewritten() -> None:
 def test_images_and_unknown_links_are_untouched() -> None:
     md = "![i](https://ex.com/a%20b) [y](https://other.com/)"
     assert rewrite_links(md, "ex.com/index.md", PATHS.get) == md
+
+
+def test_link_text_with_escaped_brackets_is_rewritten() -> None:
+    paths = {"https://ex.com/other": "ex.com/other.md"}
+    out = rewrite_links(r"[\[1\]](https://ex.com/other#c1)", "ex.com/index.md", paths.get)
+    assert out == r"[\[1\]](other.md#c1)"
+
+
+def test_link_to_same_page_becomes_bare_anchor() -> None:
+    paths = {"https://ex.com/wiki/Star_Wars": "ex.com/wiki/Star_Wars.md"}
+    md = r"Fact<sup>[\[1\]](https://ex.com/wiki/Star_Wars#cite_note-1)</sup>"
+    out = rewrite_links(md, "ex.com/wiki/Star_Wars.md", paths.get)
+    assert out == r"Fact<sup>[\[1\]](#cite_note-1)</sup>"
