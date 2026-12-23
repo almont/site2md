@@ -3,7 +3,7 @@
 import hashlib
 import posixpath
 import re
-from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 TRACKING_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
 NON_HTML_EXTENSIONS = {
@@ -16,6 +16,20 @@ PAGE_EXTENSIONS = (".html", ".htm", ".php")
 _INVALID_CHARS = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 MAX_SEGMENT_BYTES = 180  # well under the usual 255-byte file name limit, leaving room for suffixes
+
+
+# RFC 3986 sub-delims plus ":" and "@" are legal in a path; "%" is never safe after unquoting.
+_PATH_SAFE = "/:@!$&'()*+,;="
+_ENCODED_SLASH = re.compile("%2f", re.IGNORECASE)
+
+
+def _canonical_path(path: str) -> str:
+    """One spelling per path: decode, then re-encode, so "é" and "%C3%A9" become equal.
+
+    An encoded slash (%2F) is kept encoded, because decoding it would change the path.
+    """
+    pieces = _ENCODED_SLASH.split(path)
+    return "%2F".join(quote(unquote(piece), safe=_PATH_SAFE) for piece in pieces)
 
 
 def _clean_query(query: str) -> str:
@@ -40,7 +54,8 @@ def normalize(raw: str, base: str | None = None) -> str | None:
     host = parts.hostname.lower()
     if port and port != _DEFAULT_PORTS[scheme]:
         host = f"{host}:{port}"
-    return urlunsplit((scheme, host, parts.path or "/", _clean_query(parts.query), ""))
+    path = _canonical_path(parts.path or "/")
+    return urlunsplit((scheme, host, path, _clean_query(parts.query), ""))
 
 
 class Scope:
