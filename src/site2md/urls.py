@@ -32,6 +32,25 @@ def _canonical_path(path: str) -> str:
     return "%2F".join(quote(unquote(piece), safe=_PATH_SAFE) for piece in pieces)
 
 
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4: "/a/./b/../c" becomes "/a/c"."""
+    out: list[str] = []
+    segments = path.split("/")
+    for i, segment in enumerate(segments):
+        last = i == len(segments) - 1
+        if segment == ".":
+            if last:
+                out.append("")
+        elif segment == "..":
+            if len(out) > 1:
+                out.pop()
+            if last:
+                out.append("")
+        else:
+            out.append(segment)
+    return "/".join(out) if out and out[0] == "" else "/" + "/".join(out)
+
+
 def _clean_query(query: str) -> str:
     pairs = [
         (key, value)
@@ -54,7 +73,7 @@ def normalize(raw: str, base: str | None = None) -> str | None:
     host = parts.hostname.lower()
     if port and port != _DEFAULT_PORTS[scheme]:
         host = f"{host}:{port}"
-    path = _canonical_path(parts.path or "/")
+    path = _canonical_path(_remove_dot_segments(parts.path or "/"))
     return urlunsplit((scheme, host, path, _clean_query(parts.query), ""))
 
 

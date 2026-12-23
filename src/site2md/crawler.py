@@ -22,7 +22,6 @@ from site2md.state import (
     CONTENT,
     DONE,
     ERROR,
-    IN_PROGRESS,
     NAVIGATION,
     PENDING,
     SKIPPED,
@@ -92,11 +91,16 @@ class Crawler:
         self.throttle = Throttle(max(config.delay, robots.crawl_delay))
         self.active = 0
         self.notices: list[str] = []
-        if robots.blocked_reason:
+        if robots.blocked_reason and not robots.blocked_reason.startswith("HTTP"):
             self.notices.append(
-                f"robots.txt stayed unreachable ({robots.blocked_reason}); "
+                f"the site could not be reached ({robots.blocked_reason}); nothing was fetched"
+            )
+        elif robots.blocked_reason:
+            self.notices.append(
+                f"robots.txt stayed unavailable ({robots.blocked_reason}); "
                 "the site was treated as disallowed (RFC 9309) and nothing was fetched"
             )
+        state.widen_depth(config.max_depth)
         self._discover(scope.start_url, 0)
 
     async def run(self) -> Summary:
@@ -149,8 +153,11 @@ class Crawler:
         else:
             self.state.add(url, depth)
 
-    def _follow(self, location: str, current: str) -> tuple[str | None, str | None]:
-        """Check a redirect hop before it is requested."""
+    def _follow(
+        self, location: str, current: str, depth: int, hops: list[str]
+    ) -> tuple[str | None, str | None]:
+        """Check a redirect hop before it is requested, and take it so no other worker
+        fetches the same page at the same time."""
         target = self.scope.normalize(location, current)
         if target is None:
             return None, "bad-redirect"
@@ -158,9 +165,11 @@ class Crawler:
             return target, "redirect-external"
         if not self.robots.allowed(target):
             return target, "robots"
-        status = self.state.status_of(target)
-        if status in (DONE, IN_PROGRESS):
+        if target in hops:
+            return target, "redirect-loop"
+        if not self.state.take(target, depth):
             return target, "duplicate"
+        hops.append(target)
         return target, None
 
     def _local_path(self, target: str) -> str | None:
@@ -171,15 +180,24 @@ class Crawler:
         if not self.robots.allowed(url):  # robots.txt may have changed since discovery
             self._finish(url, SKIPPED, "robots")
             return
-        fetched = await fetch_page(self.client, url, self.throttle, self._follow)
+        hops = [url]  # the URL, then the redirect targets this worker took
+
+        def follow(location: str, current: str) -> tuple[str | None, str | None]:
+            return self._follow(location, current, depth, hops)
+
+        fetched = await fetch_page(self.client, url, self.throttle, follow)
         if not fetched.ok:
+            for hop in hops[1:]:  # taken redirect targets share the failure
+                self._finish(
+                    hop, SKIPPED if self._is_skip(fetched.reason) else ERROR, fetched.reason
+                )
             self._fetch_failed(url, depth, fetched.reason, fetched.final_url)
             return
-        # A same-host redirect: store the page under its final URL and alias the original.
+        # A same-host redirect: store the page under its final URL and alias the others.
         final = fetched.final_url
         if final != url:
-            self.state.add(final, depth)
-            self.state.make_alias(url, final, depth)
+            for alias in hops[:-1]:
+                self.state.make_alias(alias, final, depth)
             url = final
         doc = to_markdown(fetched.text, url)
         # Links kept in the main content go ahead of menu and footer links in the queue.
@@ -218,8 +236,11 @@ class Crawler:
                 f"the start URL redirects to another host ({target}); "
                 "run again with that URL to crawl it"
             )
-        status = SKIPPED if reason in ("non-html", "redirect-external", "robots") else ERROR
-        self._finish(url, status, reason)
+        self._finish(url, SKIPPED if self._is_skip(reason) else ERROR, reason)
+
+    @staticmethod
+    def _is_skip(reason: str) -> bool:
+        return reason in ("non-html", "redirect-external", "robots", "too-large")
 
     def _finish(self, url: str, status: str, reason: str | None = None) -> None:
         if status == ERROR:

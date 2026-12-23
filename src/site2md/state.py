@@ -67,8 +67,26 @@ class State:
                 f"{db_path} was written by another site2md version (state schema {version}, "
                 f"expected {SCHEMA_VERSION}); run again with --restart"
             )
-        with self.db:  # pages interrupted mid-flight are fetched again
-            self.db.execute("UPDATE pages SET status = ? WHERE status = ?", (PENDING, IN_PROGRESS))
+        with self.db:  # pages interrupted mid-flight, and pages that failed, are tried again
+            self.db.execute(
+                "UPDATE pages SET status = ?, reason = NULL WHERE status IN (?, ?)",
+                (PENDING, IN_PROGRESS, ERROR),
+            )
+
+    def widen_depth(self, max_depth: int | None) -> None:
+        """Re-queue the previous run's deepest pages when the depth limit grows, so their
+        links (never queued before) are discovered. Records the limit for the next run."""
+        stored = self._meta("max_depth")
+        with self.db:
+            if stored not in (None, "") and (max_depth is None or max_depth > int(stored)):
+                self.db.execute(
+                    "UPDATE pages SET status = ? WHERE status = ? AND depth = ?",
+                    (PENDING, DONE, int(stored)),
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('max_depth', ?)",
+                ("" if max_depth is None else str(max_depth),),
+            )
 
     def _meta(self, key: str) -> str | None:
         row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -108,7 +126,7 @@ class State:
     ) -> bool:
         if self.db.execute("SELECT 1 FROM pages WHERE url = ?", (url,)).fetchone():
             return False
-        path = url_to_path(url) if status == PENDING else None
+        path = url_to_path(url) if status in (PENDING, IN_PROGRESS) else None
         stem, ext = posixpath.splitext(path) if path else ("", "")
         n = 1
         while True:
@@ -153,6 +171,21 @@ class State:
                 (IN_PROGRESS, _now(), row[0]),
             )
         return row[0], row[1]
+
+    def take(self, url: str, depth: int) -> bool:
+        """Mark a URL as being fetched (new or pending); False if another worker has it."""
+        with self.db:
+            if self._insert(url, depth, IN_PROGRESS, None):
+                self.db.execute("UPDATE pages SET attempts = 1 WHERE url = ?", (url,))
+                return True
+            return (
+                self.db.execute(
+                    "UPDATE pages SET status = ?, attempts = attempts + 1, updated_at = ? "
+                    "WHERE url = ? AND status = ?",
+                    (IN_PROGRESS, _now(), url, PENDING),
+                ).rowcount
+                == 1
+            )
 
     def finish(self, url: str, status: str, reason: str | None = None) -> None:
         with self.db:
