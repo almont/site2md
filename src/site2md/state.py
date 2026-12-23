@@ -2,6 +2,7 @@
 
 import posixpath
 import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,9 +40,15 @@ class State:
 
     def __init__(self, db_path: Path, start_url: str, restart: bool = False) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        if restart:
-            db_path.unlink(missing_ok=True)
+        if restart:  # the WAL and shared-memory files must go with the database
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
         self.db = sqlite3.connect(db_path)
+        # WAL + synchronous=NORMAL: commits do not wait for fsync (slow on some filesystems),
+        # and other processes can read the state while a crawl runs. A power loss can drop
+        # only the last commits; those pages are simply fetched again on resume.
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA synchronous = NORMAL")
         self.db.executescript(_SCHEMA)
         stored = self._meta("start_url")
         if stored is None:
@@ -75,12 +82,19 @@ class State:
         with self.db:
             return self._insert(url, depth, status, reason)
 
-    def add_many(self, entries: list[tuple[str, int, int]]) -> None:
-        """Queue several (url, depth, priority) entries in a single transaction.
+    def add_many(
+        self,
+        entries: Sequence[tuple[str, int, int]],
+        skipped: Sequence[tuple[str, int, str]] = (),
+    ) -> None:
+        """Queue (url, depth, priority) entries and record (url, depth, reason) skips,
+        all in a single transaction.
 
         A pending URL that shows up again with a better priority is moved up the queue.
         """
         with self.db:
+            for url, depth, reason in skipped:
+                self._insert(url, depth, SKIPPED, reason)
             for url, depth, priority in entries:
                 if not self._insert(url, depth, PENDING, None, priority):
                     self.db.execute(

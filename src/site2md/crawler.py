@@ -188,6 +188,7 @@ class Crawler:
         )
         base, hrefs = extract_links(fetched.text, final)
         links = []
+        blocked = []
         for href in hrefs:
             link = self.scope.normalize(href, base)
             if not link or not self.scope.contains(link) or is_non_html(link):
@@ -197,8 +198,8 @@ class Crawler:
             if self.robots.allowed(link):
                 links.append((link, depth + 1, CONTENT if link in in_content else NAVIGATION))
             else:
-                self.state.add(link, depth + 1, SKIPPED, "robots")
-        self.state.add_many(links)
+                blocked.append((link, depth + 1, "robots"))
+        self.state.add_many(links, blocked)
         if doc is None:
             self._finish(url, SKIPPED, "empty-content")
             return
