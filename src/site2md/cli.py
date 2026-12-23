@@ -39,9 +39,10 @@ def print_summary(summary: Summary) -> None:
     help="Seconds between requests.",
 )
 @click.option("--timeout", type=click.FloatRange(1), default=20.0, show_default=True)
+@click.option("--restart", is_flag=True, help="Discard saved crawl state and start over.")
 @click.option("-v", "--verbose", is_flag=True, help="Debug logging.")
 def main(url: str, output: Path, concurrency: int, delay: float, timeout: float,
-         verbose: bool) -> None:  # fmt: skip
+         restart: bool, verbose: bool) -> None:  # fmt: skip
     """Crawl every page of URL's host and save each one as Markdown."""
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
@@ -50,10 +51,10 @@ def main(url: str, output: Path, concurrency: int, delay: float, timeout: float,
     )
     try:
         config = Config(start_url=url, output=output, concurrency=concurrency,
-                        delay=delay, timeout=timeout)  # fmt: skip
+                        delay=delay, timeout=timeout, restart=restart)  # fmt: skip
         summary = run(config)
     except ValueError as exc:
-        raise click.UsageError(str(exc)) from exc
+        raise click.ClickException(str(exc)) from exc
     except KeyboardInterrupt:
         console.print("[yellow]interrupted[/]")
         sys.exit(130)
