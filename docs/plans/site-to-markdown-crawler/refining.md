@@ -56,7 +56,7 @@ Ao terminar, o programa imprime um resumo (salvas, ignoradas, com erro e pendent
 
 **Reescrita de links**, feita no MD gerado:
 - Um link interno para página **já mapeada** vira caminho relativo ao `.md` atual.
-- Um link interno para página ainda não capturada também é reescrito, porque o caminho é determinístico. Se a página acabar com erro, o link quebra, e isso fica registrado no relatório.
+- Um link interno para página ainda não capturada também é reescrito, porque o caminho é determinístico. No fim de cada raspagem, links para arquivos que não existem (página com erro ou não baixada) voltam para a URL da web, e links da web cuja página ganhou arquivo viram locais (PR #11).
 - Links fora do escopo, links para arquivos não-HTML e links bloqueados pelo robots ficam como URL absoluta.
 
 ## Esquema SQLite (ADR 0002)

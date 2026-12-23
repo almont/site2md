@@ -75,7 +75,8 @@ def _inline(element: lxml.html.HtmlElement, base: str) -> str:
         elif child.tag == "a" and child.get("href"):
             label = " ".join(child.text_content().split())
             href = urljoin(base, child.get("href"))
-            out.append(f"[{label}]({href})" if label else "")
+            web = href.lower().startswith(("http://", "https://"))
+            out.append(f"[{label}]({href})" if label and web else label)
         elif not isinstance(child.tag, str):  # comments, processing instructions
             pass
         else:
@@ -84,22 +85,24 @@ def _inline(element: lxml.html.HtmlElement, base: str) -> str:
     return "".join(out)
 
 
-def _section_lists(page_html: str, base: str) -> dict[str, list[str]]:
-    """Heading text -> Markdown items of the linked lists in that section of the page."""
+def _section_lists(page_html: str, base: str) -> dict[str, list[list[str]]]:
+    """Heading text -> for each section with that title, in page order, the Markdown items
+    of its linked lists."""
     try:
         tree = lxml.html.fromstring(page_html)
     except (ValueError, lxml.etree.ParserError):
         return {}
     for edit in tree.xpath(PRUNE_XPATH[0]):
         edit.drop_tree()
-    sections: dict[str, list[str]] = {}
-    heading = None
+    sections: dict[str, list[list[str]]] = {}
+    current: list[str] | None = None
     for element in tree.iter(*_HTML_HEADINGS, "ul", "ol"):
         if element.tag in _HTML_HEADINGS:
-            heading = _plain(element.text_content())
+            current = []
+            sections.setdefault(_plain(element.text_content()), []).append(current)
             continue
         if (
-            heading is None
+            current is None
             or element.xpath(_CHROME_XPATH)
             or element.xpath("ancestor::ul|ancestor::ol")
         ):
@@ -109,7 +112,7 @@ def _section_lists(page_html: str, base: str) -> dict[str, list[str]]:
             for item in element.findall("li")
             if item.xpath(".//a[@href]")
         ]
-        sections.setdefault(heading, []).extend(f"- {item}" for item in items if item)
+        current.extend(f"- {item}" for item in items if item)
     return sections
 
 
@@ -125,8 +128,12 @@ def restore_link_lists(markdown: str, page_html: str, url: str) -> str:
     if not empty:
         return markdown
     lists = _section_lists(page_html, url)
-    for i in reversed(empty):
-        items = lists.get(_plain(_MD_HEADING.match(lines[i]).group(2)))
-        if items:
-            lines[i + 1 : i + 1] = ["", *items]
+    inserts = []
+    for i in headings:  # the n-th section with a title matches the n-th one in the page
+        occurrences = lists.get(_plain(_MD_HEADING.match(lines[i]).group(2)))
+        items = occurrences.pop(0) if occurrences else None
+        if i in empty and items:
+            inserts.append((i, items))
+    for i, items in reversed(inserts):
+        lines[i + 1 : i + 1] = ["", *items]
     return "\n".join(lines)
