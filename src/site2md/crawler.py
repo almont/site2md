@@ -15,9 +15,18 @@ from site2md import __version__
 from site2md.convert import Document, render, to_markdown
 from site2md.fetch import Throttle, fetch_page
 from site2md.links import extract_links
-from site2md.rewrite import rewrite_links
+from site2md.rewrite import link_targets, rewrite_links
 from site2md.robots import Robots, load_robots
-from site2md.state import DONE, ERROR, IN_PROGRESS, PENDING, SKIPPED, State
+from site2md.state import (
+    CONTENT,
+    DONE,
+    ERROR,
+    IN_PROGRESS,
+    NAVIGATION,
+    PENDING,
+    SKIPPED,
+    State,
+)
 from site2md.urls import Scope, is_non_html
 
 log = logging.getLogger(__name__)
@@ -171,6 +180,11 @@ class Crawler:
             self.state.add(final, depth)
             self.state.make_alias(url, final, depth)
             url = final
+        doc = to_markdown(fetched.text, url)
+        # Links kept in the main content go ahead of menu and footer links in the queue.
+        in_content = (
+            {self.scope.normalize(t, final) for t in link_targets(doc.body)} if doc else set()
+        )
         base, hrefs = extract_links(fetched.text, final)
         links = []
         for href in hrefs:
@@ -180,11 +194,10 @@ class Crawler:
             if self.config.max_depth is not None and depth + 1 > self.config.max_depth:
                 continue
             if self.robots.allowed(link):
-                links.append((link, depth + 1))
+                links.append((link, depth + 1, CONTENT if link in in_content else NAVIGATION))
             else:
                 self.state.add(link, depth + 1, SKIPPED, "robots")
         self.state.add_many(links)
-        doc = to_markdown(fetched.text, url)
         if doc is None:
             self._finish(url, SKIPPED, "empty-content")
             return

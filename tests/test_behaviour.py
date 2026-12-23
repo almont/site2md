@@ -119,7 +119,8 @@ CHAIN = {
 def test_max_pages_limits_the_crawl(tmp_path: Path) -> None:
     summary = crawl(tmp_path, CHAIN, max_pages=2)
     assert summary.saved == 2
-    assert summary.pending == 1
+    assert summary.pending >= 1  # /b, plus menu links of the fixture page
+    assert not (tmp_path / "ex.com" / "b.md").exists()
 
 
 def test_max_depth_limits_the_crawl(tmp_path: Path) -> None:

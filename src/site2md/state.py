@@ -7,7 +7,8 @@ from pathlib import Path
 
 from site2md.urls import url_to_path
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
+CONTENT, NAVIGATION = 0, 1  # queue priority: main-content links go first
 PENDING, IN_PROGRESS, DONE, SKIPPED, ERROR = "pending", "in_progress", "done", "skipped", "error"
 ALIAS = "alias"  # a URL that redirects to a page stored under another URL
 STATUSES = (PENDING, IN_PROGRESS, DONE, SKIPPED, ERROR, ALIAS)
@@ -21,10 +22,11 @@ CREATE TABLE IF NOT EXISTS pages (
   reason     TEXT,
   file_path  TEXT UNIQUE,
   alias_of   TEXT,
+  priority   INTEGER NOT NULL DEFAULT 1,
   attempts   INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS pages_status ON pages (status, depth);
+CREATE INDEX IF NOT EXISTS pages_queue ON pages (status, depth, priority);
 """
 
 
@@ -73,13 +75,23 @@ class State:
         with self.db:
             return self._insert(url, depth, status, reason)
 
-    def add_many(self, entries: list[tuple[str, int]]) -> None:
-        """Queue several (url, depth) pairs in a single transaction."""
-        with self.db:
-            for url, depth in entries:
-                self._insert(url, depth, PENDING, None)
+    def add_many(self, entries: list[tuple[str, int, int]]) -> None:
+        """Queue several (url, depth, priority) entries in a single transaction.
 
-    def _insert(self, url: str, depth: int, status: str, reason: str | None) -> bool:
+        A pending URL that shows up again with a better priority is moved up the queue.
+        """
+        with self.db:
+            for url, depth, priority in entries:
+                if not self._insert(url, depth, PENDING, None, priority):
+                    self.db.execute(
+                        "UPDATE pages SET priority = ? WHERE url = ? AND status = ? "
+                        "AND priority > ?",
+                        (priority, url, PENDING, priority),
+                    )
+
+    def _insert(
+        self, url: str, depth: int, status: str, reason: str | None, priority: int = NAVIGATION
+    ) -> bool:
         if self.db.execute("SELECT 1 FROM pages WHERE url = ?", (url,)).fetchone():
             return False
         path = url_to_path(url) if status == PENDING else None
@@ -88,9 +100,10 @@ class State:
         while True:
             try:  # a failed statement rolls back alone; the transaction stays open
                 self.db.execute(
-                    "INSERT INTO pages (url, depth, status, reason, file_path, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (url, depth, status, reason, path, _now()),
+                    "INSERT INTO pages "
+                    "(url, depth, status, reason, file_path, priority, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (url, depth, status, reason, path, priority, _now()),
                 )
                 return True
             except sqlite3.IntegrityError:  # file_path collision
@@ -112,9 +125,9 @@ class State:
             )
 
     def claim(self) -> tuple[str, int] | None:
-        """Take the shallowest pending URL and mark it in progress."""
+        """Take the next pending URL (shallowest, then main content first) and mark it."""
         row = self.db.execute(
-            "SELECT url, depth FROM pages WHERE status = ? ORDER BY depth, rowid LIMIT 1",
+            "SELECT url, depth FROM pages WHERE status = ? ORDER BY depth, priority, rowid LIMIT 1",
             (PENDING,),
         ).fetchone()
         if row is None:

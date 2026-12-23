@@ -74,6 +74,8 @@ def main(
         format="%(message)s",
         handlers=[RichHandler(console=console, show_path=False)],
     )
+    # trafilatura warns about every icon-only link; keep that noise for --verbose.
+    logging.getLogger("trafilatura").setLevel(logging.DEBUG if verbose else logging.ERROR)
     with console.status("starting…") as status:
 
         def on_progress(summary: Summary, url: str) -> None:

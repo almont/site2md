@@ -13,6 +13,11 @@ _LINK = re.compile(
 )
 
 
+def link_targets(markdown: str) -> list[str]:
+    """Targets of the (non-image) links in a Markdown text, without fragments."""
+    return [match.group(3).partition("#")[0] for match in _LINK.finditer(markdown)]
+
+
 def rewrite_links(
     markdown: str,
     current_path: str,
