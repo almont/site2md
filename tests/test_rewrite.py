@@ -32,3 +32,8 @@ def test_link_to_same_page_becomes_bare_anchor() -> None:
     md = r"Fact<sup>[\[1\]](https://ex.com/wiki/Star_Wars#cite_note-1)</sup>"
     out = rewrite_links(md, "ex.com/wiki/Star_Wars.md", paths.get)
     assert out == r"Fact<sup>[\[1\]](#cite_note-1)</sup>"
+
+
+def test_mediawiki_red_links_become_plain_text() -> None:
+    md = "See [Chris K](https://ex.com/wiki/Chris_K?action=edit&redlink=1) here."
+    assert rewrite_links(md, "ex.com/index.md", PATHS.get) == "See Chris K here."
