@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import posixpath
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -227,6 +228,49 @@ class Crawler:
         self.state.finish(url, status, reason)
 
 
+def purge_previous_output(output: Path, db_path: Path) -> int:
+    """Delete the files an earlier crawl wrote, as recorded in its state, before --restart.
+
+    Only paths listed in the old state (plus the report) are removed, never anything else,
+    and never outside the output folder. Folders left empty are removed too.
+    """
+    if not db_path.exists():
+        return 0
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as db:
+            # Pending pages only had a path reserved; nothing was written for them.
+            rows = db.execute(
+                "SELECT file_path FROM pages WHERE file_path IS NOT NULL "
+                "AND status IN ('done', 'alias', 'in_progress')"
+            ).fetchall()
+        db.close()
+    except sqlite3.Error as exc:
+        log.warning("could not read the previous crawl state (%s); keeping old files", exc)
+        return 0
+    root = output.resolve()
+    removed = 0
+    folders: set[Path] = set()
+    for relative in [row[0] for row in rows] + [REPORT_NAME]:
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root) or path == root:
+            log.warning("not deleting %s: outside the output folder", relative)
+            continue
+        for candidate in (path, path.with_name(path.name + ".tmp")):
+            if candidate.is_file():
+                candidate.unlink()
+                removed += candidate == path
+                folders.add(candidate.parent)
+    for folder in sorted(folders, key=lambda p: len(p.parts), reverse=True):
+        while folder != root and folder.is_relative_to(root):
+            try:
+                folder.rmdir()  # only succeeds when empty
+            except OSError:
+                break
+            folder = folder.parent
+    log.debug("--restart removed %d files from the previous crawl", removed)
+    return removed
+
+
 def write_redirect_stubs(output: Path, state: State) -> None:
     """Give redirecting URLs a small .md that links to the page they lead to."""
     for url, path, target in state.aliases():
@@ -264,6 +308,8 @@ def _cell(text: str) -> str:
 
 async def crawl(config: Config, transport: httpx.AsyncBaseTransport | None = None) -> Summary:
     scope = Scope(config.start_url)
+    if config.restart:
+        purge_previous_output(config.output, config.state_path)
     state = State(config.state_path, scope.start_url, config.restart)
     try:
         async with httpx.AsyncClient(

@@ -52,7 +52,11 @@ class _Command(click.Command):
     help="Minimum seconds between requests (robots.txt Crawl-delay wins if larger).",
 )
 @click.option("--timeout", type=click.FloatRange(1), default=20.0, show_default=True)
-@click.option("--restart", is_flag=True, help="Discard saved crawl state and start over.")
+@click.option(
+    "--restart",
+    is_flag=True,
+    help="Start over: delete the saved state and the files the previous crawl wrote.",
+)
 @click.option("-v", "--verbose", is_flag=True, help="Debug logging.")
 def main(
     url: str,
