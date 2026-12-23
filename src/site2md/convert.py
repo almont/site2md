@@ -16,6 +16,9 @@ PRUNE_XPATH = [
     "//pre//a[not(normalize-space())]",
     # Sphinx "¶" permalinks after headings and API definitions.
     "//a[contains(concat(' ', normalize-space(@class), ' '), ' headerlink ')]",
+    # Heading permalinks with no visible text (Docusaurus puts a zero-width space in them).
+    "//*[self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6]"
+    "//a[starts-with(@href, '#')][not(normalize-space(translate(., '\u200b', '')))]",
 ]
 
 
@@ -32,7 +35,7 @@ class Document:
 def to_markdown(page_html: str, url: str) -> Document | None:
     """Extract the main content as Markdown; None when nothing useful was found."""
     body = trafilatura.extract(
-        page_html,
+        show_all_tabs(page_html),
         url=url,
         output_format="markdown",
         include_links=True,
@@ -52,6 +55,48 @@ def to_markdown(page_html: str, url: str) -> Document | None:
     title = (metadata.title if metadata and metadata.title else "") or url
     # The title can come from an <h1> that still holds a Sphinx "¶" permalink.
     return Document(title=title.strip().removesuffix("¶").strip(), body=body.strip())
+
+
+_BLOCKS = {"p", "div", "pre", "ul", "ol", "table", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+def show_all_tabs(page_html: str) -> str:
+    """Unhide every tab panel and put its tab's label before it, so that the extraction,
+    which drops hidden content, keeps all of them. The page is returned as is when it has
+    no tabs."""
+    if 'role="tablist"' not in page_html and "role='tablist'" not in page_html:
+        return page_html
+    try:
+        tree = lxml.html.fromstring(page_html)
+    except (ValueError, lxml.etree.ParserError):
+        return page_html
+    for tablist in tree.xpath("//*[@role='tablist']"):
+        labels = [
+            " ".join(tab.text_content().split()) for tab in tablist.xpath(".//*[@role='tab']")
+        ]
+        container = tablist.getparent()
+        if container is None:
+            continue
+        found = container.xpath(".//*[@role='tabpanel']")
+        # Panels of nested tab sets are handled with their own tablist.
+        panels = [p for p in found if not any(a in found for a in p.iterancestors())]
+        if not labels or len(panels) != len(labels):
+            continue
+        for label, panel in zip(labels, panels, strict=True):
+            panel.attrib.pop("hidden", None)
+            if not any(child.tag in _BLOCKS for child in panel.iter() if child is not panel):
+                # Loose short text in a <div> is dropped by the extraction; a <p> is kept.
+                panel.tag = "p"
+                strong = lxml.html.Element("strong")
+                strong.text, strong.tail = f"{label}:", " " + (panel.text or "").lstrip()
+                panel.text = None
+                panel.insert(0, strong)
+            else:
+                heading = lxml.html.fromstring("<p><strong></strong></p>")
+                heading[0].text = f"{label}:"
+                panel.addprevious(heading)
+        tablist.drop_tree()
+    return lxml.html.tostring(tree, encoding="unicode")
 
 
 def render(doc: Document, source_url: str, fetched_at: datetime | None = None) -> str:

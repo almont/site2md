@@ -71,3 +71,34 @@ def test_sphinx_headerlinks_are_dropped():
     assert "¶" not in doc.body
     assert "¶" not in doc.title
     assert "requests.request" in doc.body
+
+
+DOCUSAURUS_PAGE = """<html><head><title>Tabs</title></head><body><main><article>
+<h1>Tabs</h1>
+<p>Docusaurus provides a component to show the same example for several platforms at once.</p>
+<h2 class="anchor" id="copy">Copying text<a href="#copy" class="hash-link"
+ aria-label="Direct link to Copying text">\u200b</a></h2>
+<p>The shortcut to copy text depends on the operating system that the reader is using.</p>
+<div class="tabs-container"><ul role="tablist" class="tabs">
+<li role="tab" aria-selected="true">Windows</li><li role="tab" aria-selected="false">macOS</li>
+</ul><div class="margin-top--md">
+<div role="tabpanel">Use Ctrl + C to copy.</div>
+<div role="tabpanel" hidden>Use Command + C to copy.</div>
+</div></div>
+<p>Both shortcuts work in every browser and in most desktop applications as well.</p>
+</article></main></body></html>"""
+
+
+def test_docusaurus_heading_anchor_is_dropped():
+    doc = to_markdown(DOCUSAURUS_PAGE, "https://docs.example/tabs")
+    assert doc is not None
+    assert "## Copying text\n" in doc.body + "\n"
+    assert "](#" not in doc.body
+
+
+def test_every_tab_panel_is_kept_with_its_label():
+    doc = to_markdown(DOCUSAURUS_PAGE, "https://docs.example/tabs")
+    assert doc is not None
+    assert "**Windows:** Use Ctrl + C to copy." in doc.body
+    assert "**macOS:** Use Command + C to copy." in doc.body
+    assert "- Windows" not in doc.body
