@@ -15,6 +15,7 @@ NON_HTML_EXTENSIONS = {
 PAGE_EXTENSIONS = (".html", ".htm", ".php")
 _INVALID_CHARS = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+MAX_SEGMENT_BYTES = 180  # well under the usual 255-byte file name limit, leaving room for suffixes
 
 
 def _clean_query(query: str) -> str:
@@ -74,12 +75,26 @@ def is_non_html(url: str) -> bool:
     return ext in NON_HTML_EXTENSIONS
 
 
+def _shorten(segment: str) -> str:
+    """Cap a segment's UTF-8 size, keeping it unique with a hash of the full name."""
+    if len(segment.encode()) <= MAX_SEGMENT_BYTES:
+        return segment
+    digest = hashlib.sha1(segment.encode()).hexdigest()[:8]
+    head = segment.encode()[: MAX_SEGMENT_BYTES - 9].decode(errors="ignore")
+    return f"{head}-{digest}"
+
+
+def _safe_segment(raw: str) -> str:
+    """Decode one path segment into a file name that cannot leave its folder."""
+    segment = _INVALID_CHARS.sub("_", unquote(raw).replace("/", "_"))
+    return "_" if segment in ("", ".", "..") else _shorten(segment)
+
+
 def url_to_path(url: str) -> str:
     """Map a normalized URL to a relative POSIX file path: <host>/<path>.md."""
     parts = urlsplit(url)
     host = _INVALID_CHARS.sub("_", parts.netloc)
-    segments = [_INVALID_CHARS.sub("_", unquote(s)) for s in parts.path.split("/")]
-    segments = [s if s not in ("", ".", "..") else "_" for s in segments[1:]]
+    segments = [_safe_segment(s) for s in parts.path.split("/")[1:]]
     if not segments or parts.path.endswith("/"):
         segments = [*segments[:-1], "index"] if segments else ["index"]
     name = segments[-1]

@@ -10,7 +10,14 @@ uv run scrape https://example.com -o output/
 - Follows links on the start URL's exact host only. Subdomains and other sites stay as plain links.
 - Fetches static HTML only and does not run JavaScript.
 - Each `.md` keeps only the page's main content, with a YAML front matter header (`title`, `source_url`, `fetched_at`).
-- Files mirror the URL structure: `output/<host>/<path>.md`.
+- Files mirror the URL structure: `output/<host>/<path>.md`. Internal links point to the local `.md` files.
+- Respects `robots.txt` and spaces out requests. Retries 429 and 5xx responses.
+- Interrupting with Ctrl+C is safe: re-run the same command to resume. Use `--restart` to start over.
+- `output/_report.md` lists the pages that failed or were skipped.
+
+Options: `--max-pages N`, `--max-depth N`, `--concurrency 4`, `--delay 0.5`, `--timeout 20`, `--restart` and `-v`. See `uv run scrape --help`.
+
+Known limitation: main-content extraction (trafilatura) drops blocks made only of links, such as tables of contents, from the Markdown. Those pages are still crawled.
 
 ## Development
 
