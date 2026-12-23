@@ -12,7 +12,13 @@ import trafilatura
 # Page-chrome elements that sit inside the main content and add only noise.
 PRUNE_XPATH = [
     "//*[contains(concat(' ', normalize-space(@class), ' '), ' mw-editsection ')]",  # MediaWiki
+    # Empty line anchors in code (MkDocs, Sphinx): with them the extraction drops the block.
+    "//pre//a[not(normalize-space())]",
 ]
+
+
+# "## [Title](#title)": a heading whose whole text links to its own anchor.
+_SELF_LINKED_HEADING = re.compile(r"^(#{1,6}\s+)\[([^\]\n]+)\]\(([^)#\s]*)#[^)\s]*\)\s*$", re.M)
 
 
 @dataclass
@@ -35,6 +41,9 @@ def to_markdown(page_html: str, url: str) -> Document | None:
     )
     if not body or not body.strip():
         return None
+    body = _SELF_LINKED_HEADING.sub(
+        lambda m: m.group(1) + m.group(2) if m.group(3) in ("", url) else m.group(0), body
+    )
     body = restore_link_lists(body, page_html, url)
     metadata = trafilatura.extract_metadata(page_html, default_url=url)
     title = (metadata.title if metadata and metadata.title else "") or url

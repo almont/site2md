@@ -12,6 +12,8 @@ NON_HTML_EXTENSIONS = {
     ".webm", ".css", ".js", ".json", ".xml", ".txt", ".csv", ".doc", ".docx", ".xls",
     ".xlsx", ".ppt", ".pptx", ".exe", ".dmg", ".iso", ".woff", ".woff2", ".ttf", ".eot",
 }  # fmt: skip
+# Service paths injected by CDNs, never content (Cloudflare email protection, challenges).
+UTILITY_PATH_PREFIXES = ("/cdn-cgi/",)
 PAGE_EXTENSIONS = (".html", ".htm", ".php")
 _INVALID_CHARS = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -104,9 +106,11 @@ class Scope:
 
 
 def is_non_html(url: str) -> bool:
-    """True when the URL path has an extension that clearly is not a web page."""
-    _, ext = posixpath.splitext(urlsplit(url).path.lower())
-    return ext in NON_HTML_EXTENSIONS
+    """True when the URL clearly is not a web page: a file extension such as .pdf, or a CDN
+    service path such as /cdn-cgi/."""
+    path = urlsplit(url).path.lower()
+    _, ext = posixpath.splitext(path)
+    return ext in NON_HTML_EXTENSIONS or path.startswith(UTILITY_PATH_PREFIXES)
 
 
 def _shorten(segment: str) -> str:

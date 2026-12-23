@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import posixpath
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from site2md.state import (
     NAVIGATION,
     PENDING,
     SKIPPED,
+    THIN,
     State,
 )
 from site2md.urls import Scope, is_non_html
@@ -32,6 +34,8 @@ from site2md.urls import Scope, is_non_html
 log = logging.getLogger(__name__)
 USER_AGENT = f"site2md/{__version__}"
 REPORT_NAME = "_report.md"
+THIN_WORDS = 30  # a saved page with fewer words is reported as probably needing JavaScript
+_LINK_TARGET = re.compile(r"\]\([^)]*\)")
 
 
 @dataclass
@@ -40,6 +44,7 @@ class Summary:
     skipped: int = 0
     errors: int = 0
     pending: int = 0
+    thin: list[str] = field(default_factory=list)
     problems: list[tuple[str, str, str]] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
 
@@ -110,13 +115,21 @@ class Crawler:
 
     def summary(self) -> Summary:
         counts = self.state.counts()
+        thin = self.state.thin()
+        notices = list(self.notices)
+        if thin:
+            notices.append(
+                f"{len(thin)} saved page(s) have almost no text; they may need JavaScript, "
+                "which site2md does not run (see the report)"
+            )
         return Summary(
             saved=counts[DONE],
             skipped=counts[SKIPPED],
             errors=counts[ERROR],
             pending=counts[PENDING],
+            thin=thin,
             problems=self.state.problems(),
-            notices=list(self.notices),
+            notices=notices,
         )
 
     def _budget_left(self) -> bool:
@@ -225,7 +238,8 @@ class Crawler:
         assert path is not None, url
         doc.body = rewrite_links(doc.body, path, self._local_path)
         write_atomic(self.config.output, path, render(doc, url))
-        self._finish(url, DONE)
+        words = len(_LINK_TARGET.sub("]", doc.body).split())
+        self._finish(url, DONE, THIN if words < THIN_WORDS else None)
 
     def _fetch_failed(self, url: str, depth: int, reason: str, target: str) -> None:
         if reason == "duplicate":
@@ -358,6 +372,9 @@ def write_report(output: Path, start_url: str, summary: Summary) -> Path:
             f"| {status} | {_cell(url)} | {_cell(reason)} |"
             for status, url, reason in summary.problems
         ]
+    if summary.thin:
+        lines += ["", "## Pages with almost no text (may need JavaScript)", ""]
+        lines += [f"- {url}" for url in summary.thin]
     return write_atomic(output, REPORT_NAME, "\n".join(lines) + "\n")
 
 
