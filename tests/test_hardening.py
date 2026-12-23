@@ -213,7 +213,7 @@ def test_links_of_one_page_are_stored_in_one_transaction(tmp_path: Path) -> None
     state = State(tmp_path / "s.db", "https://ex.com/")
     commits: list[int] = []
     state.db.set_trace_callback(lambda sql: commits.append(1) if sql == "COMMIT" else None)
-    state.add_many([(f"https://ex.com/p{i}", 1) for i in range(50)])
+    state.add_many([(f"https://ex.com/p{i}", 1, 1) for i in range(50)])
     assert len(commits) == 1
     assert state.counts()["pending"] == 50
 
