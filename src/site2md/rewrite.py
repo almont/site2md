@@ -3,7 +3,7 @@
 import posixpath
 import re
 from collections.abc import Callable
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 # [text](target) or [text](target "title"), not images. Link text may hold escaped
 # characters such as \[ and \], and one level of brackets, as in [![alt](img)](target).
@@ -43,7 +43,6 @@ def rewrite_links(
 
     `local_path(url)` returns the target's file path (relative to the output root) or None.
     """
-    current_dir = posixpath.dirname(current_path)
 
     def replace(match: re.Match[str]) -> str:
         target, _, fragment = match.group(3).partition("#")
@@ -52,13 +51,49 @@ def rewrite_links(
         path = local_path(target)
         if path is None:
             return match.group(0)
-        if path == current_path and fragment:  # same page: a bare anchor
-            return f"{match.group(1)}#{fragment}{match.group(5)}"
-        relative = quote(posixpath.relpath(path, current_dir or "."), safe="/")
-        if fragment:
-            relative += "#" + fragment
-        return f"{match.group(1)}{relative}{match.group(5)}"
+        return _with_target(match, _relative(path, current_path, fragment))
 
+    return _sub_outside_code(markdown, replace)
+
+
+def repair_links(
+    markdown: str,
+    current_path: str,
+    exists: Callable[[str], bool],
+    url_of_path: Callable[[str], str | None],
+    local_path: Callable[[str], str | None],
+) -> str:
+    """After a crawl: point local links whose file is missing back to their web URL, and
+    make web links local when their file now exists."""
+    current_dir = posixpath.dirname(current_path)
+
+    def replace(match: re.Match[str]) -> str:
+        target, _, fragment = match.group(3).partition("#")
+        if not target or urlsplit(target).scheme:
+            path = local_path(target) if target else None
+            if path is None or not exists(path):
+                return match.group(0)
+            return _with_target(match, _relative(path, current_path, fragment))
+        path = posixpath.normpath(posixpath.join(current_dir, unquote(target)))
+        if exists(path) or (url := url_of_path(path)) is None:
+            return match.group(0)
+        return _with_target(match, url + ("#" + fragment if fragment else ""))
+
+    return _sub_outside_code(markdown, replace)
+
+
+def _relative(path: str, current_path: str, fragment: str) -> str:
+    if path == current_path and fragment:  # same page: a bare anchor
+        return "#" + fragment
+    relative = quote(posixpath.relpath(path, posixpath.dirname(current_path) or "."), safe="/")
+    return relative + ("#" + fragment if fragment else "")
+
+
+def _with_target(match: re.Match[str], target: str) -> str:
+    return f"{match.group(1)}{target}{match.group(5)}"
+
+
+def _sub_outside_code(markdown: str, replace: Callable[[re.Match[str]], str]) -> str:
     pieces = []
     position = 0
     for code in _CODE.finditer(markdown):

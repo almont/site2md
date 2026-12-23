@@ -205,6 +205,12 @@ class State:
             url = row[1]
         return None
 
+    def file_paths(self) -> list[tuple[str, str, str]]:
+        """(url, file_path, status) for every URL that has a file path assigned."""
+        return list(
+            self.db.execute("SELECT url, file_path, status FROM pages WHERE file_path IS NOT NULL")
+        )
+
     def aliases(self) -> list[tuple[str, str, str]]:
         """(url, file_path, target_url) for aliases that had a file path assigned."""
         return list(

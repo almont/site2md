@@ -48,6 +48,7 @@ Fluxo: o orquestrador tira uma URL pendente do SQLite, checa o robots e baixa a 
 | [0001](decisions/0001-asyncio-httpx.md) | Concorrência com asyncio + httpx | Aceita |
 | [0002](decisions/0002-sqlite-crawl-state.md) | Estado de retomada em SQLite | Aceita |
 | [0003](decisions/0003-trafilatura-markdown.md) | Extração e MD com trafilatura | Aceita |
+| [0004](decisions/0004-restore-link-lists.md) | Recolocar listas de links em seções vazias | Aceita |
 
 ## Convenções (fáceis de reverter, aprovadas)
 
