@@ -3,12 +3,13 @@
 import posixpath
 import re
 from collections.abc import Callable
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 # [text](target) or [text](target "title"), not images. Link text may hold escaped
-# characters such as \[ and \]; targets may hold balanced parentheses.
+# characters such as \[ and \]; bare targets may hold balanced parentheses, and targets
+# inside <...> anything but angle brackets and newlines.
 _LINK = re.compile(
-    r"(?<!!)(\[(?:\\.|[^\]\\])*\]\()(<?)((?:[^()\s<>]|\([^()\s<>]*\))+)(>?)"
+    r"(?<!!)(\[(?:\\.|[^\]\\])*\]\()(<?)((?<=<)[^<>\n]+|(?:[^()\s<>]|\([^()\s<>]*\))+)(>?)"
     r'((?:\s+"[^"]*")?\))'
 )
 
@@ -31,6 +32,8 @@ def rewrite_links(
 
     def replace(match: re.Match[str]) -> str:
         target, _, fragment = match.group(3).partition("#")
+        if parse_qs(urlsplit(target).query).get("redlink") == ["1"]:
+            return match.group(1)[1:-2]  # MediaWiki link to a missing page: keep the text
         path = local_path(target)
         if path is None:
             return match.group(0)
